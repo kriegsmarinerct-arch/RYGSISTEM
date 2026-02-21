@@ -1,0 +1,464 @@
+// RYG STREAMING - Database Schema
+// PostgreSQL with Prisma ORM
+// Security-First Design for OTP Extraction Platform
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ==================== CORE USER MANAGEMENT ====================
+
+enum UserRole {
+  SUPERADMIN
+  RESELLER
+  USER
+}
+
+enum UserStatus {
+  ACTIVE
+  SUSPENDED
+  EXPIRED
+  BANNED
+}
+
+model User {
+  id        String   @id @default(uuid())
+  email     String   @unique
+  password  String   // bcrypt hashed
+  username  String   @unique
+  
+  // Role & Status
+  role      UserRole   @default(USER)
+  status    UserStatus @default(ACTIVE)
+  
+  // Profile
+  firstName String?
+  lastName  String?
+  avatar    String?
+  phone     String?
+  
+  // Security
+  failedLoginAttempts Int @default(0)
+  lastFailedLogin     DateTime?
+  passwordChangedAt   DateTime @default(now())
+  
+  // Relations
+  subscription Subscription?
+  otpRequests  OTPRequest[]
+  refreshTokens RefreshToken[]
+  auditLogs    AuditLog[]
+  
+  // Timestamps
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  
+  // Soft delete
+  deletedAt DateTime?
+  
+  @@index([email])
+  @@index([role])
+  @@index([status])
+  @@map("users")
+}
+
+// ==================== SUBSCRIPTION MANAGEMENT ====================
+
+enum SubscriptionTier {
+  BASIC
+  PREMIUM
+  ENTERPRISE
+}
+
+model Subscription {
+  id     String @id @default(uuid())
+  userId String @unique
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  
+  tier   SubscriptionTier @default(BASIC)
+  
+  // TTL Logic
+  startedAt DateTime @default(now())
+  expiresAt DateTime
+  
+  // Auto-suspension flag
+  autoSuspendEnabled Boolean @default(true)
+  
+  // Features access
+  maxDailyRequests Int @default(10)
+  allowedPlatforms String[] // Array of platform IDs
+  
+  // Payment tracking
+  paymentMethod String?
+  lastPaymentAt DateTime?
+  
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  
+  @@index([expiresAt])
+  @@index([userId])
+  @@map("subscriptions")
+}
+
+// ==================== OTP REQUEST SYSTEM ====================
+
+enum OTPStatus {
+  PENDING
+  EXTRACTED
+  EXPIRED
+  BLOCKED
+}
+
+enum PlatformType {
+  NETFLIX
+  DISNEY_PLUS
+  MAX_HBO
+  PRIME_VIDEO
+  STAR_PLUS
+  CRUNCHYROLL
+  PARAMOUNT_PLUS
+  APPLE_TV
+  SPOTIFY
+  YOUTUBE_PREMIUM
+  CHATGPT
+  CANVA_PRO
+  UBISOFT
+  PLAYSTATION
+}
+
+model OTPRequest {
+  id        String   @id @default(uuid())
+  
+  // User relation
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  
+  // Platform
+  platform  PlatformType
+  
+  // Email mapping (Smart Routing)
+  emailAccountId String?
+  emailAccount   GmailAccount? @relation(fields: [emailAccountId], references: [id])
+  
+  // Request details
+  targetEmail    String?   // Customer's email to search for
+  requestedAt    DateTime  @default(now())
+  completedAt    DateTime?
+  
+  // Result
+  otpCode        String?
+  otpLink        String?
+  expiresIn      Int?      // Seconds until OTP expires
+  
+  // Status
+  status         OTPStatus @default(PENDING)
+  
+  // Security
+  ipAddress      String
+  userAgent      String?
+  
+  // Smart Routing Cache
+  routingCache   EmailRoutingCache?
+  
+  @@index([userId])
+  @@index([platform])
+  @@index([status])
+  @@index([requestedAt])
+  @@map("otp_requests")
+}
+
+// ==================== GMAIL ACCOUNT POOL ====================
+
+model GmailAccount {
+  id       String @id @default(uuid())
+  
+  // Account credentials (encrypted)
+  email    String @unique
+  password String // Encrypted
+  
+  // OAuth tokens for Gmail API
+  accessToken  String? // Encrypted
+  refreshToken String? // Encrypted
+  tokenExpiresAt DateTime?
+  
+  // Account status
+  isActive     Boolean @default(true)
+  lastUsedAt   DateTime?
+  dailyQuota   Int @default(100)
+  usedQuota    Int @default(0)
+  
+  // Platform assignments
+  assignedPlatforms PlatformType[]
+  
+  // Relations
+  otpRequests OTPRequest[]
+  
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  
+  @@index([isActive])
+  @@index([assignedPlatforms])
+  @@map("gmail_accounts")
+}
+
+// ==================== SMART ROUTING CACHE (Redis Backup) ====================
+
+model EmailRoutingCache {
+  id String @id @default(uuid())
+  
+  // Link to OTP request
+  otpRequestId String @unique
+  otpRequest   OTPRequest @relation(fields: [otpRequestId], references: [id], onDelete: Cascade)
+  
+  // Cache data
+  customerEmail String
+  gmailAccountId String
+  
+  // TTL for cache entry
+  cachedAt   DateTime @default(now()))
+  expiresAt  DateTime
+  
+  // Hit tracking
+  hitCount   Int @default(1)
+  lastUsedAt DateTime @default(now())
+  
+  @@index([customerEmail])
+  @@index([expiresAt])
+  @@map("email_routing_cache")
+}
+
+// ==================== ANTI-KUAKERS SECURITY SYSTEM ====================
+
+enum ThreatLevel {
+  LOW
+  MEDIUM
+  HIGH
+  CRITICAL
+}
+
+enum ThreatType {
+  SQL_INJECTION
+  XSS_ATTACK
+  DIRECTORY_TRAVERSAL
+  BRUTE_FORCE
+  VPN_PROXY
+  SUSPICIOUS_PAYLOAD
+  RATE_LIMIT_VIOLATION
+  KNOWN_BAD_ACTOR
+}
+
+model ThreatLog {
+  id String @id @default(uuid())
+  
+  // Threat classification
+  type        ThreatType
+  level       ThreatLevel
+  
+  // Source information
+  ipAddress   String
+  ipCountry   String?
+  ipCity      String?
+  ipASN       String?
+  ipISP       String?
+  
+  // Geolocation
+  latitude    Float?
+  longitude   Float?
+  
+  // Request details
+  userAgent   String?
+  path        String
+  method      String
+  payload     String? // Sanitized payload that triggered the threat
+  headers     Json?   // Relevant headers
+  
+  // User info (if authenticated)
+  userId      String?
+  
+  // Actions taken
+  actionTaken String   // e.g., "BLOCKED", "LOGGED", "BANNED"
+  banId       String?  // Reference to IPBan if applicable
+  
+  // Timestamps
+  detectedAt  DateTime @default(now())
+  
+  @@index([ipAddress])
+  @@index([type])
+  @@index([level])
+  @@index([detectedAt])
+  @@map("threat_logs")
+}
+
+model IPBan {
+  id String @id @default(uuid())
+  
+  // IP or CIDR range
+  ipAddress String @unique
+  isRange   Boolean @default(false)
+  cidrMask  Int?     // e.g., 24 for /24
+  
+  // Ban details
+  reason    String
+  bannedBy  String   // Admin who issued the ban
+  
+  // Duration
+  bannedAt  DateTime @default(now())
+  expiresAt DateTime? // Null = permanent ban
+  
+  // Status
+  isActive  Boolean @default(true)
+  
+  // Relations
+  threatLogs ThreatLog[]
+  
+  @@index([ipAddress])
+  @@index([isActive])
+  @@index([expiresAt])
+  @@map("ip_bans")
+}
+
+// ==================== VPN/PROXY DETECTION ====================
+
+model KnownIPRange {
+  id String @id @default(uuid())
+  
+  // IP range
+  startIP   String
+  endIP     String
+  cidr      String?
+  
+  // Provider info
+  provider  String   // e.g., "AWS", "DigitalOcean", "NordVPN"
+  type      String   // "DATACENTER", "VPN", "PROXY", "TOR"
+  
+  // Metadata
+  country   String?
+  asn       String?
+  
+  addedAt   DateTime @default(now())
+  
+  @@index([provider])
+  @@index([type])
+  @@map("known_ip_ranges")
+}
+
+// ==================== AUDIT & LOGGING ====================
+
+enum AuditAction {
+  LOGIN
+  LOGOUT
+  OTP_REQUEST
+  OTP_EXTRACTED
+  SUBSCRIPTION_CREATED
+  SUBSCRIPTION_UPDATED
+  SUBSCRIPTION_EXPIRED
+  USER_CREATED
+  USER_UPDATED
+  USER_BANNED
+  GHOST_MODE_ACTIVATED
+  ADMIN_ACTION
+}
+
+model AuditLog {
+  id String @id @default(uuid())
+  
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  
+  action    AuditAction
+  details   Json?     // Additional context
+  
+  // Request context
+  ipAddress String
+  userAgent String?
+  
+  // For ghost mode
+  impersonatedBy String? // Admin ID if applicable
+  
+  createdAt DateTime @default(now())
+  
+  @@index([userId])
+  @@index([action])
+  @@index([createdAt])
+  @@map("audit_logs")
+}
+
+// ==================== REFRESH TOKEN MANAGEMENT ====================
+
+model RefreshToken {
+  id String @id @default(uuid())
+  
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  
+  token     String   @unique
+  
+  // Security
+  ipAddress String
+  userAgent String?
+  
+  // Rotation
+  rotatedFrom String? // Previous token ID
+  
+  // Expiration
+  expiresAt DateTime
+  revokedAt DateTime?
+  
+  createdAt DateTime @default(now())
+  
+  @@index([token])
+  @@index([userId])
+  @@index([expiresAt])
+  @@map("refresh_tokens")
+}
+
+// ==================== PLATFORM CONFIGURATION ====================
+
+model PlatformConfig {
+  id String @id @default(uuid())
+  
+  platform    PlatformType @unique
+  
+  // Extraction patterns
+  otpRegex    String       // Regex to extract OTP
+  linkRegex   String?      // Regex to extract magic links
+  
+  // Email filtering
+  senderFilter String[]    // Allowed sender emails
+  subjectFilter String[]   // Subject keywords
+  
+  // Security
+  hostileKeywords String[] // Words that trigger alerts
+  
+  // UI config
+  displayName String
+  iconUrl     String?
+  color       String      // Hex color for UI
+  
+  isActive    Boolean @default(true)
+  
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  
+  @@map("platform_configs")
+}
+
+// ==================== RATE LIMITING ====================
+
+model RateLimitEntry {
+  id String @id @default(uuid())
+  
+  key       String   // Composite key: userId:action or ip:action
+  action    String   // e.g., "otp_request", "login"
+  
+  count     Int      @default(0)
+  windowStart DateTime @default(now())
+  
+  @@index([key])
+  @@index([windowStart])
+  @@map("rate_limit_entries")
+}
