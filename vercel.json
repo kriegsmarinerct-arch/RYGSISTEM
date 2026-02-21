@@ -1,0 +1,26 @@
+{
+  "version": 2,
+  "builds": [
+    {
+      "src": "app/package.json",
+      "use": "@vercel/static-build",
+      "config": {
+        "distDir": "app/dist"
+      }
+    },
+    {
+      "src": "ryg-streaming/api/*.js",
+      "use": "@vercel/node"
+    }
+  ],
+  "routes": [
+    {
+      "src": "/api/(.*)",
+      "dest": "/ryg-streaming/api/$1"
+    },
+    {
+      "src": "/(.*)",
+      "dest": "/app/dist/$1"
+    }
+  ]
+}
